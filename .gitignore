@@ -1,0 +1,8 @@
+.gradle/
+app/build/
+build/
+work/
+outputs/
+local.properties
+*.iml
+./idea/
