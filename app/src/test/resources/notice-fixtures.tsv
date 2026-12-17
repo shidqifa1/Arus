@@ -1,0 +1,9 @@
+# source<TAB>direction<TAB>review<TAB>sanitized notification example
+blu	out	false	Transaksi di [merchant] Rp. 25.000 berhasil
+blu	in	false	Dana sebesar Rp. 25.000 telah masuk ke bluAccount kamu
+blu	in	false	Pengembalian dana sebesar Rp. 25.000
+blu	in	false	Pengembalian dana sebesar 25.000
+blu	in	false	Transaksi gagal, dana dikembalikan sebesar Rp. 25.000
+wondr	out	false	Transaksi berhasil Rp. 25.000
+gopay	in	false	Top up berhasil Rp. 25.000
+dana	in	false	Isi ulang berhasil Rp. 25.000

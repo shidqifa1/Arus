@@ -5,4 +5,5 @@ work/
 outputs/
 local.properties
 *.iml
-./idea/
+.idea/
+*.class

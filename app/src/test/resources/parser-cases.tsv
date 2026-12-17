@@ -1,0 +1,21 @@
+# id	account	amountCents	direction	review	message
+outgoing	-	2500000	out	false	Pembayaran berhasil Rp25.000 di Warung
+incoming	-	125000000	in	false	Transfer masuk Rp1.250.000 dari teman
+multiple-amounts	-	2500000	-	true	Pembayaran berhasil Rp25.000. Saldo Rp75.000
+otp	-	-	-	-	Kode OTP 123456 untuk transfer Rp25.000
+blu-incoming	-	12500000	in	false	Dana sebesar Rp. 125.000 telah masuk ke bluAccount kamu
+blu-qris	-	2500000	out	false	Transaksi di Merchant Rp. 25.000 berhasil
+generic-success	wondr	7500000	out	false	Transaksi berhasil Rp75.000
+received-from	dana	8000000	in	false	Diterima dari teman dengan Rp. 80.000
+dana-masuk	blu	9000000	in	false	Dana masuk dari teman sejumlah Rp. 90.000
+received-after-amount	gopay	4000000	in	false	Dana sebanyak Rp. 40.000 diterima dari teman
+wallet-topup	gopay	10000000	in	false	Top up berhasil Rp. 100.000
+wallet-isi-ulang	dana	3500000	in	false	Isi ulang berhasil Rp. 35.000
+bank-topup	blu	10000000	out	false	Berhasil top up ke GoPay sebesar Rp. 100.000
+bank-isi-ulang	wondr	3500000	out	false	Isi ulang DANA Rp. 35.000 berhasil
+bank-setor-tunai	wondr	25000000	in	false	Setor tunai Rp. 250.000 berhasil
+wallet-success-topup	gopay	6000000	in	false	Transaksi berhasil top up Rp. 60.000
+contradictory	blu	5000000	-	true	Dana masuk, transfer berhasil Rp. 50.000
+unknown-topup-source	-	10000000	-	true	Top up berhasil Rp. 100.000
+unfamiliar	-	2500000	-	true	Transaksi Rp25.000 di merchant baru
+conflicting-direction	-	5000000	-	true	Transfer berhasil Rp50.000 dan uang masuk Rp50.000
