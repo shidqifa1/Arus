@@ -22,6 +22,37 @@ val accountColors = mapOf("blu" to 0xFF2386D1, "wondr" to 0xFFED863D, "gopay" to
 fun rupiah(cents: Long): String = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("id-ID")).format(cents / 100.0).replace(",00", "")
 fun fingerprint(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
+data class AutoTransferDecision(val firstId: Long, val secondId: Long, val group: String) {
+    val category: String = "Transfer"
+    val review: Boolean = true
+    fun applyTo(entry: Entry): Entry = if (entry.id == firstId || entry.id == secondId)
+        entry.copy(transferGroup = group, category = category, review = review) else entry
+}
+
+fun autoTransferDecision(entry: Entry, candidates: List<Entry>, group: String): AutoTransferDecision? {
+    val matches = candidates.filter {
+        it.id != entry.id && !it.review && it.transferGroup == null && it.accountId != entry.accountId &&
+            it.amountCents == entry.amountCents && it.direction != entry.direction &&
+            kotlin.math.abs(it.occurredAt - entry.occurredAt) <= 10 * 60 * 1000L
+    }
+    if (matches.size != 1) return null
+    val other = matches.single()
+    val transferWords = listOf("transfer", "top up", "topup", "isi saldo")
+    if (transferWords.none { word -> entry.description.contains(word, true) || other.description.contains(word, true) }) return null
+    return AutoTransferDecision(entry.id, other.id, group)
+}
+
+data class TransferPartnerEdit(val group: String, val editedId: Long, val amountCents: Long, val clearReview: Boolean) {
+    fun appliesTo(partner: Entry): Boolean = partner.id != editedId && partner.transferGroup == group
+    fun applyTo(partner: Entry): Entry = if (appliesTo(partner))
+        partner.copy(amountCents = amountCents, review = if (clearReview) false else partner.review)
+    else partner
+}
+
+fun transferPartnerEdit(entry: Entry): TransferPartnerEdit? = entry.transferGroup?.let {
+    TransferPartnerEdit(it, entry.id, entry.amountCents, !entry.review)
+}
+
 class Ledger(context: Context) : SQLiteOpenHelper(context, "arus.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL, verified_cents INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0)")
@@ -59,18 +90,13 @@ class Ledger(context: Context) : SQLiteOpenHelper(context, "arus.db", null, 2) {
         return id != -1L
     }
     private fun matchTransfer(id: Long, entry: Entry) {
-        val candidates = entries().filter {
-            it.id != id && !it.review && it.transferGroup == null && it.accountId != entry.accountId &&
-                it.amountCents == entry.amountCents && it.direction != entry.direction &&
-                kotlin.math.abs(it.occurredAt - entry.occurredAt) <= 10 * 60 * 1000L
+        val decision = autoTransferDecision(entry.copy(id = id), entries(), java.util.UUID.randomUUID().toString()) ?: return
+        val values = ContentValues().apply {
+            put("transfer_group", decision.group)
+            put("category", decision.category)
+            put("review", if (decision.review) 1 else 0)
         }
-        if (candidates.size != 1) return
-        val other = candidates.single()
-        val transferWords = listOf("transfer", "top up", "topup", "isi saldo")
-        if (transferWords.none { word -> entry.description.contains(word, true) || other.description.contains(word, true) }) return
-        val group = java.util.UUID.randomUUID().toString()
-        val values = ContentValues().apply { put("transfer_group", group); put("category", "Transfer") }
-        writableDatabase.update("entries", values, "id IN (?,?)", arrayOf(id.toString(), other.id.toString()))
+        writableDatabase.update("entries", values, "id IN (?,?)", arrayOf(decision.firstId.toString(), decision.secondId.toString()))
     }
     fun update(entry: Entry) {
         val values = ContentValues().apply {
@@ -81,9 +107,12 @@ class Ledger(context: Context) : SQLiteOpenHelper(context, "arus.db", null, 2) {
         writableDatabase.beginTransaction()
         try {
             writableDatabase.update("entries", values, "id=?", arrayOf(entry.id.toString()))
-            if (entry.transferGroup != null) {
-                val paired = ContentValues().apply { put("amount_cents", entry.amountCents) }
-                writableDatabase.update("entries", paired, "transfer_group=? AND id!=?", arrayOf(entry.transferGroup, entry.id.toString()))
+            transferPartnerEdit(entry)?.let { decision ->
+                val paired = ContentValues().apply {
+                    put("amount_cents", decision.amountCents)
+                    if (decision.clearReview) put("review", 0)
+                }
+                writableDatabase.update("entries", paired, "transfer_group=? AND id!=?", arrayOf(decision.group, decision.editedId.toString()))
             }
             writableDatabase.setTransactionSuccessful()
         } finally { writableDatabase.endTransaction() }

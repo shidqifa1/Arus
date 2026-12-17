@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-data class ParsedNotice(val amountCents: Long, val direction: String, val description: String, val review: Boolean)
+data class ParsedNotice(val amountCents: Long, val direction: String, val description: String, val review: Boolean, val category: String? = null)
 
 object NoticeParser {
     private val sourcePackages = mapOf(
@@ -24,9 +24,17 @@ object NoticeParser {
     )
     private val money = Regex("(?i)(?:rp\\.?|idr\\s*)\\s*([0-9][0-9.,]*)")
     private val contextualMoney = Regex("(?i)\\b(?:sebesar|sejumlah|senilai|sebanyak)\\s+(?:(?:rp\\.?|idr)\\s*)?([0-9][0-9.,]*)")
-    private val outgoing = listOf("transaksi berhasil", "berhasil dibayar", "pembayaran berhasil", "pembayaran sebesar", "transfer berhasil", "berhasil transfer", "berhasil mengirim", "uang keluar", "debit", "pembelian berhasil", "transaksi keluar", "penarikan berhasil")
-    private val incoming = listOf("uang masuk", "dana masuk", "menerima", "diterima", "transfer masuk", "kredit", "saldo bertambah", "telah masuk", "setor tunai", "setoran tunai")
-    private val transactionHints = listOf("transaksi", "pembayaran", "transfer", "top up", "topup", "top-up", "pembelian", "penarikan", "isi saldo", "isi ulang", "setor tunai", "pengembalian dana", "refund")
+    private val currencyMarker = Regex("(?i)(?<![a-z])(?:rp\\.?|idr)(?![a-z])")
+    private val strongOut = listOf(
+        "keluar", "dibayar", "pembayaran berhasil", "transfer berhasil", "debit",
+        "penarikan", "tarik tunai", "pembelian berhasil", "qris berhasil", "beli berhasil",
+        "berhasil mengirim", "pembayaran sebesar"
+    )
+    private val weakOut = listOf("transaksi berhasil", "berhasil transfer", "transaksi di ")
+    private val strongIn = listOf(
+        "uang masuk", "dana masuk", "diterima", "menerima", "kredit", "setor tunai",
+        "setoran tunai", "transfer masuk", "saldo bertambah", "telah masuk"
+    )
     private val security = listOf("otp", "kode verifikasi", "jangan berikan kode")
     private val incomplete = listOf("gagal", "dibatalkan", "pending", "menunggu pembayaran")
     private val refundWords = listOf("pengembalian dana", "dana dikembalikan", "dikembalikan", "refund")
@@ -34,28 +42,35 @@ object NoticeParser {
 
     fun accountForPackage(packageName: String): String? = sourcePackages[packageName]
     fun hasMonetaryAmount(raw: String): Boolean = monetaryAmounts(raw).isNotEmpty()
+    fun hasCurrencyMarker(raw: String): Boolean = currencyMarker.containsMatchIn(raw)
+    fun isBlocked(raw: String): Boolean {
+        val text = raw.lowercase(Locale.ROOT)
+        return security.any(text::contains) ||
+            (refundWords.none(text::contains) && incomplete.any(text::contains))
+    }
     private fun monetaryAmounts(raw: String): List<Long> = (
         money.findAll(raw).mapNotNull { parseRupiahNumber(it.groupValues[1]) } +
             contextualMoney.findAll(raw).mapNotNull { parseRupiahNumber(it.groupValues[1]) }
         ).distinct().toList()
+
     @JvmOverloads
     fun parse(raw: String, accountId: String? = null): ParsedNotice? {
-        val t = raw.lowercase(Locale.ROOT)
-        if (security.any(t::contains)) return null
-        val isRefund = refundWords.any(t::contains)
-        if (!isRefund && incomplete.any(t::contains)) return null
-        val isTopUp = topUp.containsMatchIn(t)
-        val isWallet = accountId == "gopay" || accountId == "dana"
-        val isBank = accountId == "blu" || accountId == "wondr"
-        val genericSuccess = t.contains("transaksi berhasil") || (t.contains("transaksi di ") && t.contains("berhasil"))
-        val explicitOut = outgoing.filterNot { it == "transaksi berhasil" }.any(t::contains)
-        val hasOut = !isRefund && (explicitOut || (genericSuccess && !(isTopUp && isWallet)) || (isTopUp && isBank))
-        val hasIn = isRefund || incoming.any(t::contains) || (isTopUp && isWallet)
-        if (!hasOut && !hasIn && transactionHints.none(t::contains)) return null
+        if (isBlocked(raw)) return null
         val amounts = monetaryAmounts(raw)
         if (amounts.isEmpty()) return null
-        val direction = if (hasIn && !hasOut) "in" else "out"
-        return ParsedNotice(amounts.first(), direction, raw.trim().take(140), amounts.size > 1 || hasIn == hasOut || (isTopUp && accountId == null))
+        val text = raw.lowercase(Locale.ROOT)
+        val refund = refundWords.any(text::contains)
+        val topup = topUp.containsMatchIn(text)
+        val bank = accountId == "blu" || accountId == "wondr"
+        val wallet = accountId == "gopay" || accountId == "dana"
+        val hasStrongOut = !refund && (strongOut.any(text::contains) || (topup && bank))
+        val hasStrongIn = refund || strongIn.any(text::contains) || (topup && wallet)
+        val hasWeakOut = weakOut.any(text::contains)
+        val direction = if (hasStrongIn && !hasStrongOut) "in" else "out"
+        val review = refund || amounts.size > 1 || hasStrongOut == hasStrongIn ||
+            (hasWeakOut && !hasStrongOut && !hasStrongIn) || (topup && accountId == null)
+        return ParsedNotice(amounts.first(), direction, raw.trim().take(140), review,
+            if (refund) "Refund" else null)
     }
 }
 
@@ -72,6 +87,32 @@ fun parseRupiahNumber(value: String): Long? {
     return whole.toLongOrNull()?.takeIf { it > 0 }?.let { it * 100 + fraction }
 }
 
+fun buildSourceKey(pkg: String, title: String?, text: String?, bigText: String?, postTime: Long): String {
+    val content = listOfNotNull(title, text, bigText).joinToString("|").lowercase(Locale.ROOT).trim()
+    val bucket = postTime / 120_000L
+    return fingerprint("notice:$pkg:$content:$bucket")
+}
+
+fun notificationEntry(
+    accountId: String, pkg: String, title: String?, text: String?, bigText: String?,
+    raw: String, postTime: Long
+): Entry? {
+    if (NoticeParser.isBlocked(raw)) return null
+    val parsed = NoticeParser.parse(raw, accountId)
+    if (parsed == null && !NoticeParser.hasCurrencyMarker(raw)) return null
+    return Entry(
+        accountId = accountId,
+        amountCents = parsed?.amountCents ?: 0L,
+        direction = parsed?.direction ?: "out",
+        description = parsed?.description ?: raw.take(140),
+        category = parsed?.category ?: if (parsed == null) "Lainnya" else categoryFor(parsed.description),
+        occurredAt = postTime,
+        source = "Notifikasi",
+        sourceKey = buildSourceKey(pkg, title, text, bigText, postTime),
+        review = parsed?.review ?: true
+    )
+}
+
 class TransactionNotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -81,39 +122,37 @@ class TransactionNotificationService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val account = NoticeParser.accountForPackage(sbn.packageName) ?: return
         if (!getSharedPreferences("sources", MODE_PRIVATE).getBoolean(account, true)) return
-        val message = notificationText(sbn.notification)
-        val parsed = NoticeParser.parse(message, account)
-        val key = "notice:${sbn.packageName}:${sbn.key}:${sbn.postTime}"
+        val notification = sbn.notification
+        val extras = notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val message = notificationText(notification)
+        val sourceKey = buildSourceKey(sbn.packageName, title, text, bigText, sbn.postTime)
         val ledger = Ledger(this)
         val trainingEnabled = getSharedPreferences("training", MODE_PRIVATE).getBoolean("enabled", false)
-        val outcome = when {
-            trainingEnabled && TrainingCapture.shouldCapture(message) -> "Mode latihan: contoh direkam"
-            trainingEnabled -> "Mode latihan: dilewati (kosong/keamanan)"
-            parsed == null -> "Belum dikenali: tidak dicatat"
-            parsed.review -> "Perlu dicek: saldo belum berubah"
-            parsed.direction == "in" -> "Tercatat masuk"
-            else -> "Tercatat keluar"
+        val parsed = NoticeParser.parse(message, account)
+        val outcome = if (trainingEnabled) {
+            val capture = TrainingCapture.shouldCapture(message) && !NoticeParser.isBlocked(message)
+            if (capture) ledger.addTrainingSample(
+                account, sbn.postTime, TrainingCapture.sanitize(message), TrainingCapture.result(parsed), sourceKey
+            )
+            if (capture) "Mode latihan: contoh direkam" else "Mode latihan: dilewati (kosong/keamanan/gagal)"
+        } else {
+            val entry = notificationEntry(account, sbn.packageName, title, text, bigText, message, sbn.postTime)
+            val inserted = entry?.let(ledger::add) == true
+            when {
+                entry == null -> "Belum dikenali: tidak dicatat"
+                !inserted -> "Duplikat: tidak ditambah"
+                entry.review -> "Perlu dicek: tersimpan"
+                entry.direction == "in" -> "Tercatat masuk"
+                else -> "Tercatat keluar"
+            }
         }
         getSharedPreferences("diagnostics", MODE_PRIVATE).edit()
             .putLong("last_${account}_at", System.currentTimeMillis())
             .putString("last_${account}_outcome", outcome).apply()
-        if (trainingEnabled) {
-            if (TrainingCapture.shouldCapture(message)) ledger.addTrainingSample(
-                account, sbn.postTime, TrainingCapture.sanitize(message), TrainingCapture.result(parsed), fingerprint(key)
-            )
-            sendBroadcast(Intent(ACTION_LEDGER_CHANGED).setPackage(packageName))
-            return
-        }
-        if (parsed == null) {
-            sendBroadcast(Intent(ACTION_LEDGER_CHANGED).setPackage(packageName))
-            return
-        }
-        val inserted = ledger.add(Entry(
-            accountId = account, amountCents = parsed.amountCents, direction = parsed.direction,
-            description = parsed.description, category = categoryFor(parsed.description),
-            occurredAt = sbn.postTime, source = "Notifikasi", sourceKey = fingerprint(key), review = parsed.review
-        ))
-        if (inserted) sendBroadcast(Intent(ACTION_LEDGER_CHANGED).setPackage(packageName))
+        sendBroadcast(Intent(ACTION_LEDGER_CHANGED).setPackage(packageName))
     }
     companion object { const val ACTION_LEDGER_CHANGED = "id.arus.personal.LEDGER_CHANGED" }
 }

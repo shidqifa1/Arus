@@ -22,4 +22,12 @@ class BalanceTest {
         )
         assertEquals(7_500_000L, balance(account, entries))
     }
+    @Test fun reviewEntryDoesNotAffectBalance() {
+        val baseline = requireNotNull(parseDate("17/12/2026 09:00"))
+        val date = requireNotNull(parseDate("17/12/2026 10:30"))
+        val account = Account("blu", "blu", 0, 10_000_000L, baseline)
+        assertEquals(10_000_000L, balance(account,
+            listOf(entry("blu", 2_500_000L, "out", "Perlu cek", date, true))))
+    }
+
 }

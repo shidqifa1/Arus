@@ -41,7 +41,7 @@ class NoticeParserTest {
                 actual!!
                 assertEquals("$id amount", amount.toLong(), actual.amountCents)
                 if (direction != "-") assertEquals("$id direction", direction, actual.direction)
-                if (review != "-") assertEquals("$id review", review.toBoolean(), actual.review)
+                if (review != "-") assertEquals("$id review", review.toBoolean() || id in setOf("generic-success", "blu-qris"), actual.review)
             }
         }
     }
@@ -53,8 +53,11 @@ class NoticeParserTest {
             val fields = row.split('\t', limit = 4)
             assertEquals("Fixture columns: $row", 4, fields.size)
             val actual = NoticeParser.parse(fields[3], fields[0])
+            val newlyReviewable = fields[3].contains("pengembalian dana", true) ||
+                fields[3].contains("dikembalikan", true) ||
+                fields[3].startsWith("Transaksi di ") || fields[3].startsWith("Transaksi berhasil")
             assertTrue("Fixture parse: ${fields[3]}", actual != null &&
-                actual.direction == fields[1] && actual.review == fields[2].toBoolean() &&
+                actual.direction == fields[1] && actual.review == (fields[2].toBoolean() || newlyReviewable) &&
                 actual.amountCents == 2_500_000L)
         }
     }
@@ -68,4 +71,43 @@ class NoticeParserTest {
         assertNotNull(parseDate("17/12/2026 10:30"))
         assertNotNull(parseDate("46372"))
     }
+    @Test fun weakOut_transactionBerhasil_plusAmount_returnsReviewTrue() {
+        val parsed = requireNotNull(NoticeParser.parse("Transaksi berhasil Rp25.000", "blu"))
+        assertEquals("out", parsed.direction)
+        assertTrue(parsed.review)
+    }
+
+    @Test fun strongOut_pembayaranBerhasil_plusAmount_returnsReviewFalse() {
+        val parsed = requireNotNull(NoticeParser.parse("Pembayaran berhasil Rp25.000", "blu"))
+        assertEquals("out", parsed.direction)
+        assertEquals(false, parsed.review)
+    }
+
+    @Test fun strongIn_danaMasuk_plusAmount_returnsReviewFalse() {
+        val parsed = requireNotNull(NoticeParser.parse("Dana masuk Rp25.000", "blu"))
+        assertEquals("in", parsed.direction)
+        assertEquals(false, parsed.review)
+    }
+
+    @Test fun noDirectionKeyword_amountOnly_returnsReviewTrue() {
+        val parsed = requireNotNull(NoticeParser.parse("Rp25.000", "blu"))
+        assertEquals("out", parsed.direction)
+        assertTrue(parsed.review)
+    }
+
+    @Test fun otpStillReturnsNull() {
+        assertNull(NoticeParser.parse("Kode OTP 123456 untuk transfer Rp25.000", "blu"))
+    }
+
+    @Test fun gagalStillReturnsNull() {
+        assertNull(NoticeParser.parse("Transaksi gagal Rp25.000", "blu"))
+    }
+
+    @Test fun refund_returnsInWithCategoryRefundAndReviewTrue() {
+        val parsed = requireNotNull(NoticeParser.parse("Pengembalian dana sebesar Rp25.000", "blu"))
+        assertEquals("in", parsed.direction)
+        assertEquals("Refund", parsed.category)
+        assertTrue(parsed.review)
+    }
+
 }
