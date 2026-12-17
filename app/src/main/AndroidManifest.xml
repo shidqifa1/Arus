@@ -6,5 +6,9 @@
         <service android:name=".TransactionNotificationService" android:label="Arus — baca transaksi" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
+        <!-- DEBUG ONLY: removed in release via BuildConfig.DEBUG check -->
+        <receiver android:name=".DebugInjectReceiver" android:exported="true">
+            <intent-filter><action android:name="id.arus.personal.DEBUG_INJECT"/></intent-filter>
+        </receiver>
     </application>
 </manifest>
