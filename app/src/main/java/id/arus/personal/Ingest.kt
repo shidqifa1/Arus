@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.os.Build
 import android.content.ComponentName
 import android.content.Intent
+import android.util.Log
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.provider.Settings
@@ -36,17 +37,23 @@ object NoticeParser {
         "setoran tunai", "transfer masuk", "saldo bertambah", "telah masuk"
     )
     private val security = listOf("otp", "kode verifikasi", "jangan berikan kode")
-    private val incomplete = listOf("gagal", "dibatalkan", "pending", "menunggu pembayaran")
+    private val incomplete = listOf("gagal", "dibatalkan")
+    private val pending = listOf("pending", "masih diproses", "sedang diproses", "menunggu pembayaran", "menunggu konfirmasi pembayaran", "belum dibayar", "belum lunas")
+    private val promo = listOf("promo", "cashback", "diskon", "voucher", "hemat", "beli sekarang", "klaim")
+    private val completed = listOf("berhasil", "sukses", "dibayar", "didebit", "diterima", "telah masuk", "dana masuk", "total bayar", "total debit")
     private val refundWords = listOf("pengembalian dana", "dana dikembalikan", "dikembalikan", "refund")
     private val topUp = Regex("\\b(?:top[ -]?up|isi ulang|isi saldo)\\b")
+    private val total = Regex("(?i)\\btotal\\s+(?:didebit|debit|bayar)(?:\\s+pakai\\s+(?:gopay|dana))?\\s+(?:(?:rp\\.?|idr)\\s*)?([0-9][0-9.,]*)")
+    private val incomingSplitBill = Regex("\\bke\\s+saldo\\s+gopay\\s+kamu\\b")
 
     fun accountForPackage(packageName: String): String? = sourcePackages[packageName]
     fun hasMonetaryAmount(raw: String): Boolean = monetaryAmounts(raw).isNotEmpty()
     fun hasCurrencyMarker(raw: String): Boolean = currencyMarker.containsMatchIn(raw)
     fun isBlocked(raw: String): Boolean {
         val text = raw.lowercase(Locale.ROOT)
-        return security.any(text::contains) ||
-            (refundWords.none(text::contains) && incomplete.any(text::contains))
+        return security.any(text::contains) || pending.any(text::contains) ||
+            (refundWords.none(text::contains) && incomplete.any(text::contains)) ||
+            (promo.any(text::contains) && completed.none(text::contains))
     }
     private fun monetaryAmounts(raw: String): List<Long> = (
         money.findAll(raw).mapNotNull { parseRupiahNumber(it.groupValues[1]) } +
@@ -63,19 +70,25 @@ object NoticeParser {
         val topup = topUp.containsMatchIn(text)
         val bank = accountId == "blu" || accountId == "wondr"
         val wallet = accountId == "gopay" || accountId == "dana"
-        val hasStrongOut = !refund && (strongOut.any(text::contains) || (topup && bank))
-        val hasStrongIn = refund || strongIn.any(text::contains) || (topup && wallet)
+        val outgoingWalletTopup = wallet && topup && Regex("\\bdari\\s+(?:saldo\\s+)?${Regex.escape(accountId!!)}\\b").containsMatchIn(text)
+        val splitBillReceived = accountId == "gopay" && text.contains("split bill") &&
+            (text.contains("temanmu") || text.contains("patungan")) && incomingSplitBill.containsMatchIn(text)
+        val hasStrongOut = !refund && !splitBillReceived &&
+            (strongOut.any(text::contains) || (topup && bank) || outgoingWalletTopup)
+        val hasStrongIn = refund || splitBillReceived || strongIn.any(text::contains) ||
+            (topup && wallet && !outgoingWalletTopup)
         val hasWeakOut = weakOut.any(text::contains)
         val direction = if (hasStrongIn && !hasStrongOut) "in" else "out"
         val review = refund || amounts.size > 1 || hasStrongOut == hasStrongIn ||
             (hasWeakOut && !hasStrongOut && !hasStrongIn) || (topup && accountId == null)
-        return ParsedNotice(amounts.first(), direction, raw.trim().take(140), review,
+        val amount = total.find(text)?.groupValues?.get(1)?.let(::parseRupiahNumber) ?: amounts.first()
+        return ParsedNotice(amount, direction, raw.trim().take(140), review,
             if (refund) "Refund" else null)
     }
 }
 
 fun parseRupiahNumber(value: String): Long? {
-    val clean = value.trim().replace(" ", "")
+    val clean = value.trim().trimEnd('.', ',').replace(" ", "")
     if (clean.isBlank()) return null
     val lastComma = clean.lastIndexOf(',')
     val lastDot = clean.lastIndexOf('.')
@@ -120,10 +133,11 @@ class TransactionNotificationService : NotificationListenerService() {
         sendBroadcast(Intent(ACTION_LEDGER_CHANGED).setPackage(packageName))
     }
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val account = NoticeParser.accountForPackage(sbn.packageName) ?: return
-        if (!getSharedPreferences("sources", MODE_PRIVATE).getBoolean(account, true)) return
         val notification = sbn.notification
         val extras = notification.extras
+        if (BuildConfig.DEBUG) Log.d("ArusNotif", "packageName=${sbn.packageName} isGroupSummary=${notification.flags and Notification.FLAG_GROUP_SUMMARY != 0} extrasKeys=${extras.keySet().sorted().joinToString(",")}")
+        val account = NoticeParser.accountForPackage(sbn.packageName) ?: return
+        if (!getSharedPreferences("sources", MODE_PRIVATE).getBoolean(account, true)) return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
